@@ -59,7 +59,7 @@ test("lost join ack, signed traffic and no credentials in hook",async t=>{
   assert(!script.includes(ticket) && !script.includes("Bearer"));
   assert(!(await readFile(join(base,"center.json"),"utf8")).includes(ticket));
   await assert.rejects(connect(base,link.replace(id,randomUUID())),/Another sender/);
-  const item=await inbox(base,center,"read");
+  const item=await inbox(base,center,"read",undefined,undefined,"answered",[],base);
   assert.equal(item.untrusted_text,"hello");
   assert.equal((await inbox(base,center,"reply",item.id,"not available","blocked")).status,"blocked");
 });

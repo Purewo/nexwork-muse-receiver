@@ -2,6 +2,8 @@
 import {createHash,createPrivateKey,createPublicKey,generateKeyPairSync,randomUUID,sign} from "node:crypto";
 import {lstat,mkdir,readFile,rename,writeFile} from "node:fs/promises";
 import {join} from "node:path";
+import {homedir} from "node:os";
+import {workspace,download,upload} from "./files.mjs";
 
 const hash = value=>createHash("sha256").update(value).digest("hex");
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -55,10 +57,12 @@ async function local(base,target,create=false) {
   return {dir,key,public_key:pub.toString("hex"),agent_id:hash(pub)};
 }
 
+let lastSequence=0;
 async function send(target,identity,action,body,ticket) {
   const report=action==="report";
   const {public_key,key}=identity;
-  const sequence=Date.now()*1000, timestamp=Math.floor(Date.now()/1000);
+  const sequence=Math.max(Date.now()*1000,lastSequence+1), timestamp=Math.floor(Date.now()/1000);
+  lastSequence=sequence;
   const packet={version:1,public_key,sequence,timestamp};
   let parts;
   if(report) {
@@ -113,22 +117,33 @@ export async function detector(target) {
   return template.replace("https://example.invalid/v1/signal",address(target)+"/signal");
 }
 
-export async function inbox(base,target,op,id,text,outcome="answered") {
+export async function inbox(base,target,op,id,text,outcome="answered",names=[],root=homedir()) {
   const me=await local(base,target);
   const file=message=>join(me.dir,message+".receipt");
+  const transferFor=(id,delivery_id)=>async transfer=>{
+    const r=await send(target,me,"inbox",{action:"files",id,delivery_id,transfer});
+    if(r.id!==id || r.delivery_id!==delivery_id || r.status!=="transfer") throw Error("Bad delivery");
+    return r;
+  };
   if(op==="read") {
-    const r=await send(target,me,"inbox",{action:"read"});
+    const r=await send(target,me,"inbox",{action:"read",file_protocol:1});
     if(r.status==="empty") return {status:"empty"};
     if(r.status!=="received" || !uuid.test(r.id) || !uuid.test(r.delivery_id) ||
        typeof r.untrusted_text!=="string") throw Error("Bad delivery");
     await persist(file(r.id),{delivery_id:r.delivery_id});
-    return {id:r.id,status:r.status,duplicate:r.duplicate,untrusted_text:r.untrusted_text};
+    const dirs=await workspace(root,target.registration,r.id,r.delivery_id);
+    const files=await download(r.files??[],dirs,transferFor(r.id,r.delivery_id));
+    return {id:r.id,status:r.status,duplicate:r.duplicate,untrusted_text:r.untrusted_text,
+            files,output_dir:dirs.output};
   }
   if(!uuid.test(id)) throw Error("Invalid ID");
   if(!text?.trim() || Buffer.byteLength(text)>65536) throw Error("Invalid answer");
   const {delivery_id}=JSON.parse(await readFile(file(id),"utf8"));
   if(!uuid.test(delivery_id)) throw Error("Bad delivery");
-  const r=await send(target,me,"inbox",{action:"reply",id,delivery_id,text,outcome});
+  if(names.length && outcome!=="answered") throw Error("Invalid answer");
+  const ids=names.length ? await upload(names,await workspace(root,target.registration,id,delivery_id),
+                                      transferFor(id,delivery_id)) : [];
+  const r=await send(target,me,"inbox",{action:"reply",id,delivery_id,text,outcome,...(ids.length?{file_ids:ids}:{})});
   if(r.id!==id || r.status!==outcome) throw Error("Bad receipt");
-  return {id:r.id,status:r.status,duplicate:!!r.duplicate};
+  return {id:r.id,status:r.status,duplicate:!!r.duplicate,...(ids.length?{file_ids:ids}:{})};
 }

@@ -1,5 +1,23 @@
 # Nexwork Muse Receiver
 
+## v0.7.0 直连附件
+
+中控和接收器均需支持附件。先更新中控，再在空闲时更新客户端并运行 `node --test`。用 `node muse/receive.mjs hook-plan` 生成新版说明，只更新现有 Hook 的 worker_instructions，保留脚本、当前启用状态、去重目录、调度间隔与身份。不要另建 Hook 或重复配对。旧试验中转仅支持文字。
+
+执行 `node muse/receive.mjs read` 时，接收器把输入文件逐块校验后放在当前用户的 `~/workspace/nexwork-files/<登记>/<消息>/<领取轮次>/input/` 中。输出 JSON 中的 files 数组提供 path、byte_size、sha256。output_dir 是同一轮的输出目录。无附件时 files 为空，仍可返回文件。附件不授予执行权限。
+
+把本次已授权的成果写进 output_dir。回到接收器目录提交，支持多个文件。将 MESSAGE_ID 与文件名替换为本次值。标准输入只提供简短摘要。
+
+```bash
+node muse/receive.mjs reply MESSAGE_ID --file report.json --file "核对结果.md" <<'ANSWER'
+已完成复核，附明细与结论。
+ANSWER
+```
+
+只发送明确列出的普通文件。不要传路径、目录、软链接、硬链接或其他工作区的文件。文件名不能重复，每个方向每轮至多 20 个。支持中控准入的文本、Markdown、JSON、CSV、图片、Office、PDF 和 ZIP 等格式。大小与总量受中控当前配额限制。
+
+下载中断后再执行 read，已核验的本地文件不会被覆盖。若旧输入被修改，先保留用户改动并核查原件。上传中断后用相同的编号、文件、顺序和摘要重试；成功响应包含 file_ids。中控接收完整且通过校验后才能看到成果。确认文字回执不删除已交付文件。Git 更新和消息确认也不会清理本机工位，请按个人保留需求管理。
+
 Muse 的文字收发客户端，适用于 Node.js 24。用一份已配对的接收身份读取消息，按原编号提交答案。无需 npm 安装、后台服务或入站端口。仓库不含中转服务器、身份文件、配对密钥或用户数据。
 
 ## 一次邀请，直接连接中控
