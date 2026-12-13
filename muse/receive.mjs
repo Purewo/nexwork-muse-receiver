@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { identity, unseal, validate } from "./pairing.mjs";
 import { exchange, validId } from "./channel.mjs";
+import { centerStatus, connect, detector, inbox, selected } from "./center.mjs";
 
 const base = join(homedir(),".local","state","nexwork-muse");
 const pointer = join(base,"receiver.json");
@@ -58,17 +59,42 @@ async function migrate(dir) {
   print({status:"migrated",channel,public_id:"NXM1."+me.publicId});
 }
 
+async function instructions() {
+  const template=await readFile(new URL("./WORKER.md",import.meta.url),"utf8");
+  const directory=fileURLToPath(new URL("../",import.meta.url));
+  return template.replace("{{RECEIVER_DIR}}",()=>JSON.stringify(directory));
+}
+
+async function hookPlan(center) {
+  const script=(await detector(center)).replace("mode='silent'","mode='wake'");
+  if(!script.includes("mode='wake'") || script.includes("example.invalid")) throw Error("Invalid detector");
+  return {
+    enabled:false, poll_interval_secs:5, script_timeout_secs:60,
+    script, worker_instructions:await instructions()+
+      "\n此通道支持通过 node muse/receive.mjs blocked MESSAGE_ID 或 failed MESSAGE_ID 从标准输入提交受阻原因或执行错误。若 read 的 duplicate 为 true，请先核实上一轮是否停止和已有进度，勿重复执行。"
+  };
+}
+
 async function main() {
-  // Render locally even before pairing or after expiry. Never read account state here.
-  if (process.argv.length === 3 && process.argv[2] === "worker-instructions") {
-    const template = await readFile(new URL("./WORKER.md", import.meta.url), "utf8");
-    const directory = fileURLToPath(new URL("../", import.meta.url));
-    process.stdout.write(template.replace("{{RECEIVER_DIR}}", () => JSON.stringify(directory)));
-    return;
-  }
+  if (process.argv.length === 3 && process.argv[2] === "worker-instructions")
+    return process.stdout.write(await instructions());
   const [op,arg,...extra] = process.argv.slice(2);
+  if(op==="connect" && !extra.length && (arg===undefined || arg==="--replace")) {
+    const state=await connect(base,(await input()).trim(),arg==="--replace");
+    return print({...state,next:"node muse/receive.mjs hook-plan"});
+  }
   if (op === "version" && arg === undefined)
     return console.log(JSON.parse(await readFile(new URL("../package.json",import.meta.url),"utf8")).version);
+  const center=await selected(base);
+  if(center) {
+    if(!arg && op==="hook-plan") return print(await hookPlan(center));
+    if(!arg && op==="detector") return process.stdout.write(await detector(center));
+    if(!arg && (op==="status" || op==="check")) return print(await centerStatus(base,center,op==="check"));
+    if(!arg && op==="read") return print(await inbox(base,center,op));
+    if(["reply","blocked","failed"].includes(op) && validId(arg) && extra.length===0)
+      return print(await inbox(base,center,op,arg,await input(),op==="reply"?"answered":op));
+    throw Error("Direct usage");
+  }
   if (op === "migrate" && arg && !extra.length) return migrate(arg);
   if (op === "init" && arg && extra.length === 1) {
     const config = validate({origin:arg,sender:(await readFile(extra[0],"utf8")).trim()});
@@ -97,7 +123,18 @@ async function main() {
 
 main().catch(e=>{
   const hints = {
-    "Usage":"Usage: worker-instructions | version | migrate OLD_DIR | init HTTPS_ORIGIN SENDER_PUBLIC_KEY_FILE | pair | bind | status | read | reply ID",
+    "Invalid invitation":"请从标准输入提供中控生成的完整 HTTPS Muse 邀请链接。",
+    "Direct usage":"中控直连已配置。可用命令：status | check | detector | hook-plan | read | reply ID | blocked ID | failed ID | worker-instructions",
+    "AGENT_INVITE_EXPIRED":"邀请已过期，请中控重新邀请。",
+    "AGENT_REGISTRATION_GONE":"登记已撤销，请联系中控所有者。",
+    "AGENT_INVITE_SOURCE_MISMATCH":"请使用 Muse 专用邀请。",
+    "AGENT_PROOF_INVALID":"请核对邀请链接和本机身份。若已被其他身份使用，请联系中控重新邀请。",
+    "AGENT_INBOX_DISABLED":"请先由中控所有者确认接收身份并启用消息。",
+    "AGENT_SEQUENCE_STALE":"请检查设备时间和并发请求，不要重复执行业务。",
+    "AGENT_CLOCK_SKEW":"请同步中控和接收端的系统时间。",
+    "AGENT_MESSAGE_CONFLICT":"本编号已有不同回复，请停止重复提交。",
+    "AGENT_DELIVERY_STALE":"该次领取已取消或失效，请核实进度。",
+    "Usage":"Usage: connect | worker-instructions | version | migrate OLD_DIR | init HTTPS_ORIGIN SENDER_PUBLIC_KEY_FILE | pair | bind | status | read | reply ID",
     "Another sender is selected":"已配置其他发起端。保留原绑定并核对目录。",
     "Channel expired":"通道已过期。保留原身份，请发起端更新配对回执。",
     "Unsafe identity file":"检查本用户身份文件是否为普通文件，且仅当前用户可读写。",
