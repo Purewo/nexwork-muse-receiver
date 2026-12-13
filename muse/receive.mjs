@@ -1,4 +1,5 @@
 import { readFile, writeFile, mkdir, rename, lstat } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -58,6 +59,13 @@ async function migrate(dir) {
 }
 
 async function main() {
+  // Render locally even before pairing or after expiry. Never read account state here.
+  if (process.argv.length === 3 && process.argv[2] === "worker-instructions") {
+    const template = await readFile(new URL("./WORKER.md", import.meta.url), "utf8");
+    const directory = fileURLToPath(new URL("../", import.meta.url));
+    process.stdout.write(template.replace("{{RECEIVER_DIR}}", () => JSON.stringify(directory)));
+    return;
+  }
   const [op,arg,...extra] = process.argv.slice(2);
   if (op === "version" && arg === undefined)
     return console.log(JSON.parse(await readFile(new URL("../package.json",import.meta.url),"utf8")).version);
@@ -89,7 +97,7 @@ async function main() {
 
 main().catch(e=>{
   const hints = {
-    "Usage":"Usage: version | migrate OLD_DIR | init HTTPS_ORIGIN SENDER_PUBLIC_KEY_FILE | pair | bind | status | read | reply ID",
+    "Usage":"Usage: worker-instructions | version | migrate OLD_DIR | init HTTPS_ORIGIN SENDER_PUBLIC_KEY_FILE | pair | bind | status | read | reply ID",
     "Another sender is selected":"已配置其他发起端。保留原绑定并核对目录。",
     "Channel expired":"通道已过期。保留原身份，请发起端更新配对回执。",
     "Unsafe identity file":"检查本用户身份文件是否为普通文件，且仅当前用户可读写。",

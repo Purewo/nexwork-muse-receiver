@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {generateKeyPairSync,createCipheriv,createPublicKey,diffieHellman,hkdfSync,randomBytes} from "node:crypto";
 import {mkdtemp,writeFile,mkdir,readFile,rm} from "node:fs/promises";
-import {join} from "node:path";
+import {dirname,join,sep} from "node:path";
 import {tmpdir} from "node:os";
 import {spawnSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
@@ -12,6 +12,19 @@ const entry=fileURLToPath(new URL("../muse/receive.mjs",import.meta.url));
 const origin="https://relay.example.invalid";
 const bytes=()=>randomBytes(32);
 const token=()=>bytes().toString("base64url");
+
+test("worker instructions render offline without initializing or changing the account",async t=>{
+  const home=await mkdtemp(join(tmpdir(),"muse-instructions-"));
+  t.after(()=>rm(home,{recursive:true,force:true}));
+  const env={...process.env,HOME:home,USERPROFILE:home};
+  const p=spawnSync(process.execPath,[entry,"worker-instructions"],{cwd:home,env,encoding:"utf8",timeout:5000});
+  assert.equal(p.status,0,p.stderr);
+  assert.ok(p.stdout.includes(JSON.stringify(dirname(dirname(entry))+sep)));
+  for(const phrase of ["记忆","历史上下文","Skills","工作区读写","审批","受阻","失败","receive.mjs reply"])
+    assert.ok(p.stdout.includes(phrase),phrase);
+  assert.doesNotMatch(p.stdout,/\{\{RECEIVER_DIR\}\}|只允许回答本次|不读取私人数据|NXM1\.|NXR1\./);
+  await assert.rejects(readFile(join(home,".local","state","nexwork-muse","receiver.json")),{code:"ENOENT"});
+});
 
 function seal(key,aad,data) {
   const iv=randomBytes(12);
@@ -54,6 +67,7 @@ test("preserve legacy identity, refuse a replacement sender and a damaged card",
   await writeFile(join(state,"channel.sealed"),card,{mode:0o600});
   for(let i=0;i<2;i++) {
     assert.equal(JSON.parse(run(["migrate",legacy])).channel,"configured");
+    assert.ok(run(["worker-instructions"]).includes("原生能力"));
     assert.equal(run(["pair"]),"NXM1."+pub);
     assert.equal(JSON.parse(run(["status"])).side,"answer");
   }
