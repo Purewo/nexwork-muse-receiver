@@ -1,0 +1,90 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {generateKeyPairSync,createCipheriv,createPublicKey,diffieHellman,hkdfSync,randomBytes} from "node:crypto";
+import {mkdtemp,writeFile,mkdir,readFile,rm} from "node:fs/promises";
+import {join} from "node:path";
+import {tmpdir} from "node:os";
+import {spawnSync} from "node:child_process";
+import {fileURLToPath} from "node:url";
+import {exchange} from "../muse/channel.mjs";
+
+const entry=fileURLToPath(new URL("../muse/receive.mjs",import.meta.url));
+const origin="https://relay.example.invalid";
+const bytes=()=>randomBytes(32);
+const token=()=>bytes().toString("base64url");
+
+function seal(key,aad,data) {
+  const iv=randomBytes(12);
+  const enc=createCipheriv("aes-256-gcm",key,iv);
+  if(aad) enc.setAAD(Buffer.from(aad));
+  const cipher=Buffer.concat([enc.update(data),enc.final()]);
+  return Buffer.concat([iv,enc.getAuthTag(),cipher]).toString("base64url");
+}
+
+test("preserve legacy identity, refuse a replacement sender and a damaged card",async t=>{
+  const home=await mkdtemp(join(tmpdir(),"muse-test-"));
+  t.after(()=>rm(home,{recursive:true,force:true}));
+  const env={...process.env,HOME:home,USERPROFILE:home};
+  const run=(args,input="",fail=false)=>{
+    const p=spawnSync(process.execPath,[entry,...args],{cwd:home,env,input,encoding:"utf8",timeout:5000});
+    assert.equal(p.status,fail?1:0,p.stderr);
+    return p.stdout.trim();
+  };
+  const {publicKey,privateKey}=generateKeyPairSync("x25519");
+  const sender=publicKey.export({format:"jwk"}).x;
+  const state=join(home,".local","state","nexwork-muse",sender);
+  const legacy=join(home,"legacy");
+  await mkdir(join(legacy,"muse"),{recursive:true});
+  const pubFile=join(legacy,"muse","sender.pub");
+  await writeFile(pubFile,sender);
+  await writeFile(join(legacy,"muse","pairing.mjs"),'export const origin="'+origin+'";\nthrow Error("never execute legacy code");');
+  run(["migrate",legacy],"",true);
+  await mkdir(state,{recursive:true});
+  const me=generateKeyPairSync("x25519");
+  const pub=me.publicKey.export({format:"jwk"}).x;
+  const der=me.privateKey.export({format:"der",type:"pkcs8"});
+  await writeFile(join(state,"identity.der"),der,{mode:0o600});
+  const shared=diffieHellman({privateKey,publicKey:createPublicKey(me.privateKey)});
+  const info=Buffer.from(["nx-muse-pair-v1",origin,sender,pub].join("\n"));
+  const key=hkdfSync("sha256",shared,Buffer.alloc(32),info,32);
+  const expiration=Buffer.alloc(8);
+  expiration.writeBigUInt64BE(BigInt(Date.now()+60000));
+  const raw=Buffer.from(seal(key,null,Buffer.concat([expiration,bytes(),bytes()])),"base64url");
+  const card="NXR1."+Buffer.concat([raw.subarray(0,12),raw.subarray(28),raw.subarray(12,28)]).toString("base64url");
+  await writeFile(join(state,"channel.sealed"),card,{mode:0o600});
+  for(let i=0;i<2;i++) {
+    assert.equal(JSON.parse(run(["migrate",legacy])).channel,"configured");
+    assert.equal(run(["pair"]),"NXM1."+pub);
+    assert.equal(JSON.parse(run(["status"])).side,"answer");
+  }
+  run(["bind"],card.slice(0,30)+"!"+card.slice(31),true);
+  await writeFile(pubFile,token());
+  run(["init",origin,pubFile],"",true);
+  run(["init","http://example.invalid",pubFile],"",true);
+  assert.equal(await readFile(join(state,"channel.sealed"),"utf8"),card);
+  assert.deepEqual(await readFile(join(state,"identity.der")),der);
+});
+
+test("authenticated incoming message and idempotent reply, no network",async t=>{
+  const key=bytes();
+  const profile={origin,key:key.toString("base64url"),token:token(),until:Date.now()+30000};
+  const id="sample-1";
+  let saved;
+  t.mock.method(globalThis,"fetch",async (url,opts)=>{
+    assert.equal(url,origin+"/v1/message");
+    assert.equal(opts.redirect,"error");
+    const packet=JSON.parse(opts.body);
+    if(packet.action==="read") return Response.json({status:"received",id,blob:seal(key,"ask/"+id,"测试")});
+    assert.equal(packet.action,"answer");
+    assert.equal(packet.id,id);
+    const blob=saved;
+    saved??=packet.blob;
+    return Response.json({status:"answered",id,blob});
+  });
+  assert.equal((await exchange(profile)).untrusted_text,"测试");
+  assert.equal((await exchange(profile,id,"ok")).duplicate,false);
+  assert.equal((await exchange(profile,id,"ok")).duplicate,true);
+  await assert.rejects(exchange(profile,id,"different"),/Conflicting/);
+  await assert.rejects(exchange(profile,"wrong id","no"));
+  await assert.rejects(exchange({...profile,until:0}),/expired/);
+});

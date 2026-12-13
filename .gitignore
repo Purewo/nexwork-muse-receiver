@@ -1,0 +1,13 @@
+node_modules/
+*.der
+*.pub
+*.sealed
+*.key
+*.pem
+*.sqlite*
+*.log
+.env*
+*.json
+!package.json
+*.zip
+.local/
