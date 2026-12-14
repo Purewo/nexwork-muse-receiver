@@ -26,6 +26,34 @@ test("worker instructions render offline without initializing or changing the ac
   await assert.rejects(readFile(join(home,".local","state","nexwork-muse","receiver.json")),{code:"ENOENT"});
 });
 
+test("direct plan listens by default; dry runs and explicit pauses stay separate",async t=>{
+  const home=await mkdtemp(join(tmpdir(),"muse-hook-"));
+  t.after(()=>rm(home,{recursive:true,force:true}));
+  const env={...process.env,HOME:home,USERPROFILE:home};
+  const state=join(home,".local","state","nexwork-muse");
+  await mkdir(state,{recursive:true});
+  const center={origin:"https://nexwork.test",registration:"b6047a53-f7ab-433d-9d33-a2feceb15fe4"};
+  const config=join(state,"center.json");
+  await writeFile(config,JSON.stringify(center));
+  const run=(...args)=>spawnSync(process.execPath,[entry,...args],{cwd:home,env,encoding:"utf8",timeout:5000});
+  const probe=run("detector");
+  assert.equal(probe.status,0,probe.stderr);
+  assert.match(probe.stdout,/^mode='silent'$/m);
+  const live=run("hook-plan");
+  assert.equal(live.status,0,live.stderr);
+  const plan=JSON.parse(live.stdout);
+  assert.equal(plan.enabled,true);
+  assert.equal(plan.poll_interval_secs,5);
+  assert.equal(plan.script_timeout_secs,60);
+  assert.equal(plan.script,probe.stdout.replace("mode='silent'","mode='wake'"));
+  assert.ok(plan.script.includes(center.origin+"/api/v1/agent-registry/"+center.registration+"/signal"));
+  assert.doesNotMatch(plan.script,/Bearer|signing\.der|\/report#/);
+  const paused=JSON.parse(run("hook-plan","--paused").stdout);
+  assert.deepEqual(paused,{...plan,enabled:false});
+  assert.notEqual(run("hook-plan","--pause").status,0);
+  assert.equal(await readFile(config,"utf8"),JSON.stringify(center));
+});
+
 function seal(key,aad,data) {
   const iv=randomBytes(12);
   const enc=createCipheriv("aes-256-gcm",key,iv);
